@@ -30,7 +30,7 @@ A cinematic Home Assistant card that displays upcoming movies and TV episodes fr
 - **Trailer button** — plays trailers via TMDB (optional, requires free API key)
 - **Trailer mode** — play inline on the card or as a fullscreen popup
 - **Auto-cycling** — rotates through upcoming items with smooth transitions
-- **Color-coded dots** — primary accent for movies, secondary for TV
+- **Colour-coded dots** — primary accent for movies, secondary for TV
 - **Visual editor** — configure everything from the HA UI, no YAML needed
 - **Responsive** — poster scales to fit any card width
 - **Filters past releases** — only shows items not yet downloaded
@@ -123,7 +123,7 @@ tmdb_api_key: YOUR_TMDB_READ_ACCESS_TOKEN  # Optional: enables trailers
 ```yaml
 type: custom:coming-soon-card
 trakt_api_key: YOUR_TRAKT_CLIENT_ID
-trakt_access_token: YOUR_TRAKT_ACCESS_TOKEN  # Optional: for private calendar
+trakt_access_token: YOUR_TRAKT_ACCESS_TOKEN  # Required: Trakt's personal calendar needs an OAuth token
 movies_count: 5
 shows_count: 5
 cycle_interval: 8
@@ -160,6 +160,7 @@ tmdb_api_key: YOUR_TMDB_READ_ACCESS_TOKEN
 | `trakt_access_token` | string | — | Trakt OAuth access token, or a Home Assistant entity ID (e.g., `input_text.trakt_access_token`) that holds the token. See [Trakt Integration](#trakt-integration) for details |
 | `movies_count` | number | `5` | Number of upcoming movies to display |
 | `shows_count` | number | `5` | Number of upcoming TV episodes to display |
+| `refresh_interval` | number | `30` | Minutes between re-fetching the calendars, so released items drop off and new ones appear without reloading the page. `0` turns refreshing off |
 | `cycle_interval` | number | `8` | Seconds between cycling to the next item |
 | `title` | string | `"Coming Soon"` | Header text — set to "Next Up" or any custom name |
 | `theme` | string | `"auto"` | Colour theme — see [Themes](#themes) section |
@@ -312,3 +313,11 @@ Swipe left or right on touch devices, or click-and-drag on desktop to move throu
 - YouTube embed fix based on the approach from [loryanstrant/ha-youtubevideocard](https://github.com/loryanstrant/ha-youtubevideocard) — YouTube IFrame API for Home Assistant
 - Trailer data from [The Movie Database (TMDB)](https://www.themoviedb.org/)
 - Built for the Home Assistant community
+
+## Development
+
+The card is a single file with no build step. Its behaviour is tested with Node 20 or later:
+
+```
+node --test test/card.test.mjs
+```
