@@ -22,6 +22,19 @@ const THEMES = {
   forest:   { primary: '#22c55e', secondary: '#16a34a', bg: '#0d1a10' },
 };
 
+// Escape text for use inside an HTML template string.
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+// Quote and escape a value for CSS url(), so brackets, quotes or spaces in a
+// URL can't break the background image.
+function cssUrl(value) {
+  return `url("${String(value).replace(/[\\"\n\r]/g, (ch) => '\\' + ch.charCodeAt(0).toString(16) + ' ')}")`;
+}
+
 class ComingSoonCard extends HTMLElement {
   constructor() {
     super();
@@ -29,6 +42,9 @@ class ComingSoonCard extends HTMLElement {
     this._items = [];
     this._currentIndex = 0;
     this._cycleTimer = null;
+    this._refreshTimer = null;
+    this._fetchGeneration = 0;
+    this._trailerOpen = false;
     this._config = {};
     this._trailerCache = {};
     this._lastResolvedTraktAccessToken = undefined;
@@ -51,6 +67,7 @@ class ComingSoonCard extends HTMLElement {
       movies_count: config.movies_count || 5,
       shows_count: config.shows_count || 5,
       cycle_interval: config.cycle_interval || 8,
+      refresh_interval: config.refresh_interval ?? 30,
       title: config.title !== undefined ? config.title : 'Coming Soon',
       tmdb_api_key: config.tmdb_api_key || null,
       layout: config.layout || 'poster',
@@ -78,6 +95,25 @@ class ComingSoonCard extends HTMLElement {
 
     this._render();
     this._fetchData();
+    this._startRefresh();
+  }
+
+  // Re-fetch the calendars every refresh_interval minutes (0 turns it off), so
+  // a dashboard left open drops released items and picks up new ones.
+  _startRefresh() {
+    if (this._refreshTimer) clearInterval(this._refreshTimer);
+    this._refreshTimer = null;
+    const minutes = Number(this._config.refresh_interval);
+    if (!(minutes > 0)) return;
+    this._refreshTimer = setInterval(() => this._fetchData(), minutes * 60000);
+  }
+
+  // Home Assistant detaches cards when you switch views and re-attaches them
+  // when you come back. disconnectedCallback stops the timers, so restart them.
+  connectedCallback() {
+    if (!this._config.radarr_url && !this._config.sonarr_url && !this._config.trakt_api_key) return;
+    if (!this._cycleTimer && !this._trailerOpen) this._startCycle();
+    if (!this._refreshTimer) this._startRefresh();
   }
 
   set hass(hass) {
@@ -158,6 +194,9 @@ class ComingSoonCard extends HTMLElement {
   }
 
   async _fetchData() {
+    // A newer fetch (after a config change, a new Trakt token or a refresh)
+    // supersedes this one; its results must not overwrite the newer ones.
+    const generation = ++this._fetchGeneration;
     try {
       const offsetDays = this._config.days_offset || 0;
       const startDate = new Date(Date.now() - offsetDays * 86400000);
@@ -317,11 +356,15 @@ class ComingSoonCard extends HTMLElement {
         if (i < tvItems.length) interleaved.push(tvItems[i]);
       }
 
+      if (generation !== this._fetchGeneration) return;
       this._items = interleaved;
       this._currentIndex = 0;
+      const errEl = this.shadowRoot.querySelector('.error-msg');
+      if (errEl) errEl.style.display = 'none';
       this._updateDisplay();
-      this._startCycle();
+      if (!this._trailerOpen) this._startCycle();
     } catch (err) {
+      if (generation !== this._fetchGeneration) return;
       console.warn('Coming Soon Card: Fetch error', err);
       const errEl = this.shadowRoot.querySelector('.error-msg');
       if (errEl) {
@@ -506,6 +549,7 @@ class ComingSoonCard extends HTMLElement {
 
   _startCycle() {
     if (this._cycleTimer) clearInterval(this._cycleTimer);
+    this._cycleTimer = null;
     if (this._items.length <= 1) return;
 
     this._cycleTimer = setInterval(() => {
@@ -524,15 +568,18 @@ class ComingSoonCard extends HTMLElement {
     const bgEl = root.querySelector('.bg-art');
     const bgNew = root.querySelector('.bg-art-next');
     const setBackground = (url) => {
+      // The fanart probe loads asynchronously; skip it if the card has
+      // already moved on to another item.
+      if (this._items[this._currentIndex] !== item) return;
       if (bgNew) {
-        bgNew.style.backgroundImage = `url(${url})`;
+        bgNew.style.backgroundImage = cssUrl(url);
         bgNew.classList.add('active');
         setTimeout(() => {
           if (bgEl) bgEl.style.backgroundImage = bgNew.style.backgroundImage;
           bgNew.classList.remove('active');
         }, 800);
       } else if (bgEl) {
-        bgEl.style.backgroundImage = `url(${url})`;
+        bgEl.style.backgroundImage = cssUrl(url);
       }
     };
     if (item.fanartUrl) {
@@ -555,6 +602,7 @@ class ComingSoonCard extends HTMLElement {
       const loadPoster = (src, isRetry = false) => {
         const img = new Image();
         img.onload = () => {
+          if (this._items[this._currentIndex] !== item) return;
           posterEl.src = img.src;
           posterEl.style.opacity = '1';
         };
@@ -751,6 +799,7 @@ class ComingSoonCard extends HTMLElement {
     const ytId = this._getYouTubeId(url);
     if (!ytId) return;
 
+    this._trailerOpen = true;
     if (this._cycleTimer) { clearInterval(this._cycleTimer); this._cycleTimer = null; }
 
     const root = this.shadowRoot;
@@ -787,7 +836,8 @@ class ComingSoonCard extends HTMLElement {
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
       if (mainEl) mainEl.style.display = '';
       if (dotsEl) dotsEl.style.display = '';
-      self._startCycle();
+      self._trailerOpen = false;
+      if (self.isConnected) self._startCycle();
     };
 
     closeBtn.onclick = (e) => { e.stopPropagation(); closeTrailer(); };
@@ -814,7 +864,8 @@ class ComingSoonCard extends HTMLElement {
     const ytId = this._getYouTubeId(url);
     if (!ytId) return;
 
-    // Pause cycling
+    // Pause cycling (a refresh must not restart it under the trailer)
+    this._trailerOpen = true;
     if (this._cycleTimer) {
       clearInterval(this._cycleTimer);
       this._cycleTimer = null;
@@ -844,7 +895,8 @@ class ComingSoonCard extends HTMLElement {
     const close = () => {
       if (self._ytPlayer) { try { self._ytPlayer.destroy(); } catch(e) {} self._ytPlayer = null; }
       overlay.remove();
-      self._startCycle();
+      self._trailerOpen = false;
+      if (self.isConnected) self._startCycle();
     };
     closeBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
     overlay.addEventListener('click', close);
@@ -1358,7 +1410,7 @@ class ComingSoonCard extends HTMLElement {
                 <svg class="card-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                   <path d="M6 2l.01 6L10 12l-3.99 4.01L6 22h12v-6.01L14 12l4-4V2H6zm10 14.5V20H8v-3.5l4-4 4 4zm-4-5l-4-4V4h8v3.5l-4 4z"/>
                 </svg>
-                ${title}
+                ${escapeHtml(title)}
               </span>
               ${showTrailer ? `
               <button class="trailer-btn">
@@ -1523,6 +1575,7 @@ class ComingSoonCard extends HTMLElement {
       movies_count: 5,
       shows_count: 5,
       cycle_interval: 8,
+      refresh_interval: 30,
       title: 'Coming Soon',
       fill_height: true,
       layout: 'poster',
@@ -1578,6 +1631,10 @@ class ComingSoonCard extends HTMLElement {
             {
               name: 'cycle_interval',
               selector: { number: { min: 3, max: 60, mode: 'box', unit_of_measurement: 'seconds' } },
+            },
+            {
+              name: 'refresh_interval',
+              selector: { number: { min: 0, max: 1440, mode: 'box', unit_of_measurement: 'minutes' } },
             },
             {
               name: 'title',
@@ -1695,6 +1752,7 @@ class ComingSoonCard extends HTMLElement {
           movies_count: 'Number of Movies',
           shows_count: 'Number of TV Shows',
           cycle_interval: 'Cycle Interval',
+          refresh_interval: 'Refresh Interval',
           title: 'Card Title',
           tmdb_api_key: 'TMDB API Key (for trailers)',
           days_offset: 'Days Offset',
@@ -1725,8 +1783,9 @@ class ComingSoonCard extends HTMLElement {
           days_offset: 'Include items from this many days in the past (0 = only future releases)',
           date_format: 'Format used for the release/air date displayed on the card',
           trailer_mode: 'Popup opens a fullscreen overlay. Inline plays on top of the card.',
-          trakt_api_key: 'Optional — Client ID from trakt.tv/oauth/applications. Used to fetch your Trakt watchlist.',
-          trakt_access_token: 'Optional — OAuth access token for private Trakt calendar access.',
+          trakt_api_key: 'Optional — Client ID from trakt.tv/oauth/applications. Used to fetch your Trakt calendar.',
+          trakt_access_token: 'Needed with a Trakt Client ID — OAuth access token, or an entity ID that holds it.',
+          refresh_interval: 'Minutes between calendar refreshes. 0 turns refreshing off. Default: 30',
           fill_height: 'Enable if your card has proper height from the layout. Disable if collapsed.',
           card_height: 'Height in pixels when Fill Container Height is off. Default: 300',
           layout: 'Poster: centred design with info on the poster. Detailed: poster on the left, text on the right.',
@@ -1746,6 +1805,10 @@ class ComingSoonCard extends HTMLElement {
     if (this._cycleTimer) {
       clearInterval(this._cycleTimer);
       this._cycleTimer = null;
+    }
+    if (this._refreshTimer) {
+      clearInterval(this._refreshTimer);
+      this._refreshTimer = null;
     }
   }
 }
